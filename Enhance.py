@@ -1,9 +1,11 @@
+import os
+import shutil
 import cv2
 import torch
 import numpy as np
 from PIL import Image
 from diffusers import StableDiffusionControlNetPipeline, StableDiffusionControlNetImg2ImgPipeline, ControlNetModel, UniPCMultistepScheduler
-import os
+
 
 # ===========================
 # 功能：YOLO 座標解析與還原 (保持不變)
@@ -116,66 +118,80 @@ def generate_weather_variant(image_path, output_path, prompt, label_path, seed=N
 # ===========================
 # 5. 主執行區 (大幅修改：批次處理)
 # ===========================
-
 if __name__ == "__main__":
     # --- 設定資料夾路徑 ---
-    INPUT_DIR = "datasets/images"       # 你的圖片資料夾
-    LABEL_DIR = "datasets/labels"       # 你的標籤資料夾 (YOLO txt)
-    OUTPUT_DIR = "outputs"              # 輸出的資料夾
+    INPUT_DIR = "datasets/images"       # 來源圖片
+    LABEL_DIR = "datasets/labels"       # 來源標籤
+    OUTPUT_ROOT = "output"              # 輸出根目錄 (修改變數名稱以示區別)
     
+    # 定義輸出子目錄
+    OUT_IMG_DIR = os.path.join(OUTPUT_ROOT, "images")
+    OUT_LBL_DIR = os.path.join(OUTPUT_ROOT, "labels")
+
     # 支援的圖片格式
     VALID_EXTS = {".jpg", ".jpeg", ".png", ".bmp"}
 
-    # 確保輸出資料夾存在
-    if not os.path.exists(OUTPUT_DIR):
-        os.makedirs(OUTPUT_DIR)
-        print(f"已建立輸出資料夾: {OUTPUT_DIR}")
+    # --- 1. 建立資料夾結構 ---
+    #這會自動建立 output/images 和 output/labels，如果已存在則不會報錯
+    os.makedirs(OUT_IMG_DIR, exist_ok=True)
+    os.makedirs(OUT_LBL_DIR, exist_ok=True)
+    print(f"輸出目錄已準備: \n  - {OUT_IMG_DIR}\n  - {OUT_LBL_DIR}")
 
-    # --- 定義你想跑的場景 (Prompt List) ---
-    # 格式: ("場景代號", "Prompt內容", 種子碼)
+    # --- 定義場景 (Prompt List) ---
     scenarios = [
         ("rainy", "cinematic photo, heavy rainstorm at night, wet street reflections, dramatic lightning, dark atmosphere, high contrast", 42),
         ("golden", "cinematic photo, golden hour sunset, warm volumetric lighting, long shadows, bright lens flare, highly detailed", 123),
-        ("sunny", "cinematic photo, high noon, midday sun, clear sunny sky, harsh direct sunlight, bright exposure, short distinct shadows", 999)
+        ("sun", "cinematic photo, high noon, midday sun, clear sunny sky, harsh direct sunlight, bright exposure, short distinct shadows", 999)
     ]
 
-    # --- 讀取所有圖片並迴圈處理 ---
-    # 列出所有檔案
+    # --- 讀取並處理 ---
     all_files = os.listdir(INPUT_DIR)
-    # 過濾出圖片
     image_files = [f for f in all_files if os.path.splitext(f)[1].lower() in VALID_EXTS]
     
     total_imgs = len(image_files)
-    print(f"找到 {total_imgs} 張圖片，準備開始處理...")
+    print(f"找到 {total_imgs} 張圖片，開始批次增強...")
 
     for idx, filename in enumerate(image_files):
-        # 取得純檔名 (不含副檔名)，例如 "image_01"
         name_only = os.path.splitext(filename)[0]
         
-        # 1. 組合圖片路徑
+        # 來源路徑
         img_path_full = os.path.join(INPUT_DIR, filename)
-        
-        # 2. 組合 Label 路徑 (假設 Label 檔名跟圖片一樣，只是副檔名是 .txt)
         label_path_full = os.path.join(LABEL_DIR, name_only + ".txt")
         
-        print(f"[{idx+1}/{total_imgs}] 正在處理: {filename}")
+        # 檢查該圖片是否有對應的 txt (如果沒有 txt，等一下就不複製)
+        has_label = os.path.exists(label_path_full)
+
+        print(f"[{idx+1}/{total_imgs}] 處理中: {filename}")
         
-        # 3. 對每張圖片跑過所有設定的場景
         for style_name, prompt_text, seed_val in scenarios:
-            # 設定輸出檔名，例如: image_01_rainy.jpg
-            out_filename = f"{name_only}_{style_name}.jpg"
-            out_path_full = os.path.join(OUTPUT_DIR, out_filename)
+            # --- 設定輸出的檔名 ---
+            # 檔名格式: 原名_風格.png / 原名_風格.txt
+            suffix = f"_{style_name}"
+            out_img_name = f"{name_only}{suffix}.png"  # 你指定要 png
+            out_lbl_name = f"{name_only}{suffix}.txt"
+            
+            # --- 設定輸出的完整路徑 ---
+            out_img_path = os.path.join(OUT_IMG_DIR, out_img_name)
+            out_lbl_path = os.path.join(OUT_LBL_DIR, out_lbl_name)
             
             try:
+                # 1. 生成圖片 (存到 output/images/xxx.png)
                 generate_weather_variant(
                     image_path=img_path_full,
-                    output_path=out_path_full,
+                    output_path=out_img_path,
                     prompt=prompt_text,
-                    label_path=label_path_full, # 傳入計算好的 label 路徑
+                    label_path=label_path_full, 
                     seed=seed_val,
-                    strength=0.75 # 強度統一設定，也可根據場景調整
+                    strength=0.75 
                 )
+                
+                # 2. 複製標籤 (存到 output/labels/xxx.txt)
+                # 只有在圖片生成成功，且原標籤存在時才複製
+                if has_label:
+                    shutil.copyfile(label_path_full, out_lbl_path)
+                    # print(f"   -> Label copied: {out_lbl_name}")
+                
             except Exception as e:
-                print(f"  X 處理 {style_name} 時發生錯誤: {e}")
+                print(f"  X 錯誤 ({style_name}): {e}")
 
-    print("\n所有批次任務完成！")
+    print("\n所有任務完成！資料已分流至 output/images 與 output/labels。")
